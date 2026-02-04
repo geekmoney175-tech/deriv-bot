@@ -1,0 +1,113 @@
+import websocket
+import json
+import time
+import random
+
+API_TOKEN = "PyO1sY9gNE37Yl1"
+APP_ID = 1089
+
+STAKE = 0.35
+MARTINGALE = 1.5
+CYCLES = 4
+DIFFERS_DIGIT = int(input("Enter DIFFERS digit (0-9): "))
+DIFFERS_TRADES = int(input("Enter DIFFERS trades (3 or 5): "))
+
+ws = websocket.WebSocket()
+ws.connect(f"wss://ws.derivws.com/websockets/v3?app_id={APP_ID}")
+
+def send(data):
+    ws.send(json.dumps(data))
+    return json.loads(ws.recv())
+
+send({"authorize": API_TOKEN})
+
+def get_last_digits(count=120):
+    ticks = send({
+        "ticks_history": "R_100",
+        "count": count,
+        "end": "latest",
+        "style": "ticks"
+    })["history"]["prices"]
+    return [int(str(t)[-1]) for t in ticks]
+
+def even_odd_signal():
+    digits = get_last_digits()
+    even = sum(1 for d in digits if d % 2 == 0)
+    odd = len(digits) - even
+    even_pct = even / len(digits) * 100
+    odd_pct = odd / len(digits) * 100
+    if even_pct >= 55:
+        return "EVEN"
+    if odd_pct >= 55:
+        return "ODD"
+    return None
+
+def trade(contract, barrier=None, amount=STAKE):
+    proposal = {
+        "proposal": 1,
+        "amount": round(amount, 2),
+        "basis": "stake",
+        "contract_type": contract,
+        "currency": "USD",
+        "symbol": "R_100",
+        "duration": 1,
+        "duration_unit": "t"
+    }
+    if barrier is not None:
+        proposal["barrier"] = str(barrier)
+
+    prop = send(proposal)
+    buy = send({"buy": prop["proposal"]["id"], "price": amount})
+    cid = buy["buy"]["contract_id"]
+
+    while True:
+        res = send({"proposal_open_contract": 1, "contract_id": cid})
+        if res["proposal_open_contract"]["is_sold"]:
+            profit = res["proposal_open_contract"]["profit"]
+            return profit
+
+def win_target(contract, barrier, wins):
+    stake = STAKE
+    count = 0
+    while count < wins:
+        profit = trade(contract, barrier, stake)
+        if profit > 0:
+            count += 1
+            stake = STAKE
+        else:
+            stake *= MARTINGALE
+
+def recover_under6():
+    stake = STAKE
+    net = 0
+    while net <= 0:
+        profit = trade("DIGITUNDER", 6, stake)
+        net += profit
+        stake = STAKE if profit > 0 else stake * MARTINGALE
+
+for cycle in range(CYCLES):
+    print(f"--- Cycle {cycle+1} ---")
+
+    try:
+        win_target("DIGITOVER", 2, 3)
+        win_target("DIGITOVER", 3, 2)
+    except:
+        recover_under6()
+
+    for d in [9,7,8,6]:
+        win_target("DIGITUNDER", d, 1)
+
+    while True:
+        sig = even_odd_signal()
+        if sig:
+            trade(f"DIGIT{sig}")
+            break
+        time.sleep(2)
+
+    stake = STAKE
+    for _ in range(DIFFERS_TRADES):
+        profit = trade("DIGITDIFF", DIFFERS_DIGIT, stake)
+        stake = STAKE if profit > 0 else stake * MARTINGALE
+
+print("BOT FINISHED ALL CYCLES")
+ws.close()
